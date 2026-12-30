@@ -45,7 +45,19 @@ const grouped = (rows, sec) => { const g = new Map(); for (const r of rows) { co
 
 const FIND = '<input id="find" type="search" placeholder="Find an item" aria-label="Find an item" autocomplete="off" style="width:100%;margin:0 0 14px">';
 const finder = i => ` data-find="${esc([i.name, i.supplier_name, i.brand, i.code, i.also].join(' ').toLowerCase())}"`;
-const about = i => `${i.unit === 'lb' ? '<span class="tag warn">pounds</span>' : 'cases'} · ${esc([i.brand, i.pack, i.code && '#' + i.code].filter(Boolean).join(' · '))}${i.also ? `<br>Count here too: ${esc(i.also)}` : ''}`;
+const r2 = n => Math.round(n * 100) / 100, each = n => n < 0.1 ? '$' + n.toFixed(3) : money(n);
+// A full case's price, and one loose unit's price worked out from it.
+const casePrice = i => i.price == null ? null : i.price * (i.case_lb || 1), loosePrice = i => i.price == null || !i.loose_per_case ? null : Math.round(casePrice(i) / i.loose_per_case * 1e4) / 1e4;
+const weighed = i => i.loose_label === 'pounds';
+const inCase = i => !i.loose_label ? '' : weighed(i) ? `1${i.full_label === 'Full cases' ? ' case' : ''} = ${i.case_lb ? 'about ' : ''}${+i.loose_per_case} pounds` : `1${i.full_label === 'Full cases' ? ' case' : ''} = ${+i.loose_per_case} × ${i.loose_label}`;
+const did = r => r.cases !== undefined ? r.cases != null || r.loose != null : r.on_hand != null;
+const monthRow = (r, done) => {
+  const box = (q, label, help, v) => `<label class="u2"><b>${esc(label)}</b><small>${esc(help)}</small><input inputmode="decimal" autocomplete="off" data-line="${r.id}" data-q="${q}" aria-label="${esc(`${r.name}, ${label}`)}" value="${v ?? ''}"${done ? ' disabled' : ''}></label>`;
+  const fp = r.case_price == null ? '' : each(+r.case_price), lp = r.loose_price == null ? '' : each(+r.loose_price);
+  return `<div class="mrow"${finder(r)}><div class="mh"><b>${esc(r.name)}</b><span class="prep" data-out="${r.id}"></span></div><small>${esc([r.brand, r.code && '#' + r.code].filter(Boolean).join(' · '))}${r.also ? `. Count here too: ${esc(r.also)}` : ''}</small>
+  <div class="two">${box('cases', r.full_label, [inCase(r), fp && fp + ' each', r.loose_label ? '' : 'Opened? Enter a part, like 0.5'].filter(Boolean).join('. '), r.cases)}${r.loose_label ? box('loose', weighed(r) ? 'Loose pounds (weigh it)' : 'Loose ' + r.loose_label, [weighed(r) ? 'All loose and opened pieces together' : 'Not in a full case', lp && lp + (weighed(r) ? ' a pound' : ' each')].filter(Boolean).join('. '), r.loose) : ''}</div><small class="ask" data-ask="${r.id}"></small></div>`;
+};
+const unitText = i => { const f = casePrice(i), l = loosePrice(i); return `${esc(i.full_label)}: ${f == null ? 'no price' : each(f)}${i.loose_label ? ` (${esc(inCase(i))})<br>Loose ${esc(i.loose_label)}: ${l == null ? 'no price' : each(l)}` : ''}`; };
 const asOf = d => d ? 'Price from ' + new Date(d + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
 async function countView(kind) {
   const on = kind === 'daily' ? S.date : lastDay(S.month), daily = kind === 'daily';
@@ -55,23 +67,24 @@ async function countView(kind) {
   if (daily) { const mine = all.filter(i => i.kind === kind); rows = (done ? mine.filter(i => line[i.id]) : mine.filter(i => i.active)).map(i => ({ ...i, name: i.item.name, section: i.item.section, on_hand: line[i.id]?.on_hand ?? null, unit: done ? line[i.id].unit : i.unit, par: done ? line[i.id].par : i.pars?.[isoDow(on)] ?? null })); }
   else {
     // Something counted keeps the unit and price it was counted at, even if the list changes later.
-    const counted = (c?.lines || []).filter(l => l.on_hand != null).map(l => ({ ...l.item, on_hand: l.on_hand, unit: l.unit, price: l.price })), have = new Set(counted.map(i => i.id));
-    rows = [...counted, ...(done ? [] : all.filter(i => !have.has(i.id)).map(i => ({ ...i, on_hand: null })))].sort((x, y) => x.sort - y.sort || x.id - y.id);
+    const counted = (c?.lines || []).filter(l => l.cases != null || l.loose != null).map(l => ({ ...l.item, cases: l.cases, loose: l.loose, case_price: l.case_price, loose_price: l.loose_price, full_label: l.full_label, loose_label: l.loose_label, loose_per_case: l.loose_per_case })), have = new Set(counted.map(i => i.id));
+    rows = [...counted, ...(done ? [] : all.filter(i => !have.has(i.id)).map(i => ({ ...i, cases: null, loose: null, case_price: casePrice(i), loose_price: loosePrice(i) })))].sort((x, y) => x.sort - y.sort || x.id - y.id);
   }
   S.cur = { kind, on, id: c?.id, rows, done, name: c?.counted_by || '', warn: false };
   const cur = addMonths(today().slice(0, 7), 0);
   const when = daily ? `<label>Day<input type="date" id="date" value="${on}"></label>` : `<label>Month<select id="month">${[...new Set([S.month, ...Array.from({ length: 12 }, (_, k) => addMonths(cur, -k))])].sort().reverse().map(m => `<option value="${m}"${m === S.month ? ' selected' : ''}>${new Date(m + '-15T12:00').toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</option>`).join('')}</select></label>`;
-  const top = `<h1>${daily ? 'Daily count' : 'Month-end count'}</h1><p class="muted">${esc(S.store)} · ${daily ? nice(on) + '. Enter what you have on hand and the app works out what to prep.' : 'Count cases, and use pounds for anything marked “pounds”. Part of a case is fine, like 0.5. Leave it blank if you don’t have it. The app adds up what it’s worth.'}</p><div class="bar">${when}${done ? '<span class="tag ok">Submitted</span>' : ''}</div>`;
+  const top = `<h1>${daily ? 'Daily count' : 'Month-end count'}</h1><p class="muted">${esc(S.store)} · ${daily ? nice(on) + '. Enter what you have on hand and the app works out what to prep.' : 'Each box says exactly what to count. Full, sealed cases go in the first box. Anything loose or opened goes in the second, in the unit shown. Leave it blank if you don’t have it.'}</p><div class="bar">${when}${done ? '<span class="tag ok">Submitted</span>' : ''}</div>`;
   if (!rows.length) return top + `<div class="card pad"><h2>${daily ? `${esc(S.store)} has no daily items yet` : 'Nothing to show'}</h2>${daily ? `<p class="muted">${canEdit() ? 'Add the items you count, in the units you use.' : 'Ask your manager to add the items this store counts.'}</p>${canEdit() ? '<button class="btn pri" data-act="goSetup">Set up items</button>' : ''}` : '<p class="muted">No items were counted for this month.</p>'}</div>`;
-  const hd = daily ? '<span>Item</span><span class="n">Par</span><span class="c">On hand</span><span class="n">Prep</span>' : '<span>Item</span><span class="n">Price</span><span class="c">Count</span><span class="n">Value</span>';
-  return top + (daily ? '' : FIND) + grouped(rows, r => r.section).map(([s, rs]) => `<section class="card"><h2>${esc(s)}</h2><div class="row cnt hd ${daily ? '' : 'me'}">${hd}</div>${rs.map(r => `<div class="row cnt ${daily ? '' : 'me'}"${daily ? '' : finder(r)}><span><b>${esc(r.name)}</b><small>${daily ? esc(r.unit || 'no unit set') : about(r)}</small></span><span class="n">${daily ? r.par ?? '–' : r.price == null ? '–' : money(+r.price)}</span><input inputmode="decimal" autocomplete="off" data-line="${r.id}" aria-label="${esc(r.name)} ${daily ? 'on hand' : r.unit === 'lb' ? 'pounds' : 'cases'}" value="${r.on_hand ?? ''}"${done ? ' disabled' : ''}><span class="n prep" data-out="${r.id}"></span></div>`).join('')}</section>`).join('') +
+  const hd = '<div class="row cnt hd"><span>Item</span><span class="n">Par</span><span class="c">On hand</span><span class="n">Prep</span></div>';
+  return top + (daily ? '' : FIND) + grouped(rows, r => r.section).map(([s, rs]) => `<section class="card"><h2>${esc(s)}</h2>${daily ? hd : ''}${rs.map(r => !daily ? monthRow(r, done) : `<div class="row cnt"><span><b>${esc(r.name)}</b><small>${esc(r.unit || 'no unit set')}</small></span><span class="n">${r.par ?? '–'}</span><input inputmode="decimal" autocomplete="off" data-line="${r.id}" aria-label="${esc(r.name)} on hand" value="${r.on_hand ?? ''}"${done ? ' disabled' : ''}><span class="n prep" data-out="${r.id}"></span></div>`).join('')}</section>`).join('') +
     `<div class="foot"><span class="grow" id="sum"></span>${done ? `<span>Counted by ${esc(c.counted_by)}</span>${canEdit() ? '<button class="btn" data-act="reopen">Reopen</button>' : ''}` : `<input id="who" placeholder="Your name" aria-label="Who counted" autocomplete="off" value="${esc(S.cur.name)}"><button class="btn pri" data-act="submit">Submit</button>`}</div>`;
 }
 function totals() {
   const c = S.cur; if (!c || !$('#sum')) return; let sum = 0, prep = 0, left = 0;
   for (const r of c.rows) {
-    const o = $(`[data-out="${r.id}"]`); let v = null; if (r.on_hand == null) left++;
-    else if (c.kind === 'daily') { if (r.par != null) { v = r3(Math.max(r.par - r.on_hand, 0)); if (v) prep++; } } else if (r.price != null) { v = r3(r.on_hand * r.price); sum += v; }
+    const o = $(`[data-out="${r.id}"]`); let v = null; if (!did(r)) left++;
+    else if (c.kind === 'daily') { if (r.par != null) { v = r3(Math.max(r.par - r.on_hand, 0)); if (v) prep++; } } else { v = r2((r.cases || 0) * (r.case_price || 0) + (r.loose || 0) * (r.loose_price || 0)); sum += v; }
+    if (c.kind !== 'daily') { const per = +r.loose_per_case, big = r.loose != null && per > 1 && r.loose >= per * (weighed(r) ? 2 : 1); $(`[data-ask="${r.id}"]`).textContent = big && !c.done ? `${r.loose} loose ${r.loose_label} is ${r3(r.loose / per) === 1 ? 'a full case' : `about ${Math.round(r.loose / per * 10) / 10} full cases`}. Is that right?` : ''; }
     o.textContent = v == null ? '' : c.kind === 'daily' ? v : money(v); o.classList.toggle('go', c.kind === 'daily' && v > 0);
   }
   $('#sum').innerHTML = `<b>${c.kind === 'daily' ? `${prep} item${prep === 1 ? '' : 's'} to prep` : money(sum)}</b> <small id="state">${c.done && c.kind !== 'daily' ? `${c.rows.length} items` : left ? `${left} ${c.kind === 'daily' ? 'not counted' : 'blank'}` : 'All counted'}</small>`;
@@ -85,8 +98,8 @@ const saveLine = (c, r, el) => serial(async () => {
   } catch (e) { r.failed = true; el.classList.add('err'); const s = $('#state'); if (s) s.textContent = 'Not saved. Check the wifi, then press Submit to try again.'; say('Not saved'); }
 });
 async function submit(btn) {
-  const c = S.cur, name = $('#who').value.trim(), left = c.rows.filter(r => r.on_hand == null).length;
-  if ($('.row input.err') && !c.rows.some(r => r.failed)) { $('#state').textContent = 'Fix the red box first. Use numbers like 2, 1.5 or 1/2.'; return $('.row input.err').focus(); }
+  const c = S.cur, name = $('#who').value.trim(), left = c.rows.filter(r => !did(r)).length;
+  if ($('[data-line].err') && !c.rows.some(r => r.failed)) { $('#state').textContent = 'Fix the red box first. Use numbers like 2, 1.5 or 1/2.'; return $('[data-line].err').focus(); }
   if (left === c.rows.length) return $('#state').textContent = 'Nothing counted yet.';
   if (!name) { $('#state').textContent = 'Add your name first.'; return $('#who').focus(); }
   if (left && !c.warn) { c.warn = true; btn.textContent = 'Submit anyway'; return $('#state').textContent = `${left} item${left === 1 ? ' is' : 's are'} still blank.${c.kind === 'daily' ? '' : ' Blank counts as none.'}`; }
@@ -183,18 +196,22 @@ const VIEWS = {
   },
   async prices() {
     const [l, log] = await Promise.all([api.monthItems(), api.priceLog()]); S.month_items = l; const secs = [...new Set(l.map(i => i.section))];
-    const units = u => `<option value="case"${u === 'case' ? ' selected' : ''}>per case</option><option value="lb"${u === 'lb' ? ' selected' : ''}>per pound</option>`;
-    return `<h1>Month-end prices</h1><p class="muted">One list for all six stores. Only admins can change it. Stores just enter counts. A new price applies to counts from now on, and finished counts keep their old price.</p><div class="bar"><button class="btn" data-act="open" data-p="newprice">Add an item</button></div><div id="setmsg" role="alert"></div>
-    ${S.panel === 'newprice' ? `<form class="card pad" id="newprice"><h2>Add an item</h2><div class="bar"><label>Item name<input name="name" required maxlength="80"></label><label>Section<select name="section">${secs.map(s => `<option>${esc(s)}</option>`).join('')}</select></label><label>Item number<input name="code" maxlength="20"></label><label>Priced<select name="unit">${units('case')}</select></label><label>Price<input name="price" inputmode="decimal" required></label><button class="btn pri">Add</button><button type="button" class="btn link" data-act="close">Cancel</button></div></form>` : ''}${FIND}
-    ${grouped(l, i => i.section).map(([s, rs]) => `<section class="card"><h2>${esc(s)}</h2>${rs.map(i => `<div class="row set me" data-mi="${i.id}"${finder(i)}><span><b>${esc(i.name)}</b><small>${esc([i.brand, i.pack, i.code && '#' + i.code].filter(Boolean).join(' · '))}${i.also ? `<br>Replaces ${esc(i.also)}` : ''}<br><span data-on>${asOf(i.price_on)}</span></small></span><span class="u"><select data-m="unit" aria-label="${esc(i.name)} priced per" style="width:100%">${units(i.unit)}</select></span><span class="p"><input inputmode="decimal" data-m="price" value="${i.price == null ? '' : (+i.price).toFixed(2)}" placeholder="$" aria-label="${esc(i.name)} price"></span><button class="x" data-act="dropPrice" aria-label="Remove ${esc(i.name)}" title="Remove">×</button></div>`).join('')}</section>`).join('')}
+    const form = i => `<form class="card pad" id="mitem" data-id="${i.id || ''}"><h2>${i.id ? 'Edit ' + esc(i.name) : 'Add an item'}</h2><div class="bar">
+      <label>Item name<input name="name" required maxlength="80" value="${esc(i.name)}"></label><label>Section<select name="section">${secs.map(x => `<option${x === i.section ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></label><label>Item number<input name="code" maxlength="20" value="${esc(i.code)}"></label>
+      <label>The bill prices it<select name="unit"><option value="case">per case</option><option value="lb"${i.unit === 'lb' ? ' selected' : ''}>per pound</option></select></label><label>Price<input name="price" inputmode="decimal" required value="${i.price ?? ''}"></label><label>Pounds in a full case (if priced per pound)<input name="case_lb" inputmode="decimal" value="${i.case_lb ?? ''}"></label></div>
+      <div class="bar"><label>Full unit<input name="full_label" required maxlength="40" value="${esc(i.full_label || 'Full cases')}"></label><label>Loose unit, like “1-gallon jugs” or “pounds”<input name="loose_label" maxlength="40" value="${esc(i.loose_label)}"></label><label>How many of those in a full one<input name="loose_per_case" inputmode="decimal" value="${i.loose_per_case ?? ''}"></label></div>
+      <p class="muted">Leave the loose unit empty if stores should only count full ones and parts, like 0.5.</p><button class="btn pri">Save</button> <button type="button" class="btn link" data-act="close">Cancel</button><div id="mierr" role="alert"></div></form>`;
+    return `<h1>Month-end prices</h1><p class="muted">One list for all six stores. Only admins can change it. Loose prices are worked out from the case price. A new price applies to counts from now on, and finished counts keep their old price.</p><div class="bar"><button class="btn" data-act="open" data-p="newprice">Add an item</button></div><div id="setmsg" role="alert"></div>
+    ${S.panel === 'newprice' ? form({ section: secs[0] }) : ''}${FIND}
+    ${grouped(l, i => i.section).map(([s, rs]) => `<section class="card"><h2>${esc(s)}</h2>${rs.map(i => S.panel === 'edit' + i.id ? form(i) : `<div class="row set me" data-mi="${i.id}"${finder(i)}><span><b>${esc(i.name)}</b><small>${esc([i.brand, i.code && '#' + i.code].filter(Boolean).join(' · '))}${i.also ? `<br>Replaces ${esc(i.also)}` : ''}<br><span data-units>${unitText(i)}</span><br><span data-on>${asOf(i.price_on)}</span></small></span><span class="u"><button class="btn" data-act="open" data-p="edit${i.id}" aria-label="Edit ${esc(i.name)}">Edit units</button></span><label class="p"><small>Price ${i.unit === 'lb' ? 'per pound' : i.full_label === 'Full cases' ? 'per case' : 'each'}</small><input inputmode="decimal" data-m="price" value="${i.price == null ? '' : (+i.price).toFixed(2)}" placeholder="$" aria-label="${esc(i.name)} price"></label><button class="x" data-act="dropPrice" aria-label="Remove ${esc(i.name)}" title="Remove">×</button></div>`).join('')}</section>`).join('')}
     ${log.length ? `<section class="card"><h2>Price changes</h2><div class="scroll"><table><tr><th>When</th><th>Item</th><th>Before</th><th>After</th><th>Who</th></tr>${log.map(x => `<tr><td>${new Date(x.changed_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'America/New_York' })}</td><td>${esc(x.item?.name)}</td><td>${x.old_price == null ? '–' : money(+x.old_price)} / ${x.old_unit}</td><td>${x.new_price == null ? '–' : money(+x.new_price)} / ${x.new_unit}</td><td>${esc(x.who?.name || '')}</td></tr>`).join('')}</table></div></section>` : ''}`;
   }
 };
 const worth = c => c.lines.reduce((t, l) => t + +(l.value || 0), 0);
 async function savePrice(el) {
-  const i = S.month_items.find(x => x.id == el.closest('[data-mi]').dataset.mi), ch = {}, tell = t => { $('#setmsg').innerHTML = t ? `<div class="msg">${esc(t)}</div>` : ''; };
-  if (el.dataset.m === 'unit') ch.unit = el.value; else { ch.price = num(el.value); if (ch.price == null || Number.isNaN(ch.price)) { el.classList.add('err'); return tell(`${i.name}: enter a price like 24.99.`); } }
-  try { Object.assign(i, await api.saveMonthItem(i.id, ch)); el.classList.remove('err'); if (ch.price != null) el.value = (+i.price).toFixed(2); $('[data-on]', el.closest('[data-mi]')).textContent = asOf(i.price_on); tell(''); say('Saved'); } catch (e) { el.classList.add('err'); tell(`${i.name} wasn't saved. ${e.message}`); }
+  const box = el.closest('[data-mi]'), i = S.month_items.find(x => x.id == box.dataset.mi), ch = {}, tell = t => { $('#setmsg').innerHTML = t ? `<div class="msg">${esc(t)}</div>` : ''; };
+  ch.price = num(el.value); if (ch.price == null || Number.isNaN(ch.price)) { el.classList.add('err'); return tell(`${i.name}: enter a price like 24.99.`); }
+  try { Object.assign(i, await api.saveMonthItem(i.id, ch)); el.classList.remove('err'); el.value = (+i.price).toFixed(2); $('[data-on]', box).textContent = asOf(i.price_on); $('[data-units]', box).innerHTML = unitText(i); tell(''); say('Saved'); } catch (e) { el.classList.add('err'); tell(`${i.name} wasn't saved. ${e.message}`); }
 }
 const go = async ch => { await queue.catch(() => {}); Object.assign(S, ch); await render(); totals(); };
 const ACT = {
@@ -224,15 +241,21 @@ document.addEventListener('change', async e => {
   if (t.id === 'month') return go({ month: t.value }); 
   if (t.id === 'file' && t.files[0]) { $('#paste').value = await t.files[0].text(); return preview(); }
   if (t.dataset.f) return saveSetup(t); if (t.dataset.m) return savePrice(t);
-  if (t.dataset.line) { const c = S.cur, r = c.rows.find(x => x.id == t.dataset.line), v = num(t.value); if (Number.isNaN(v)) { t.classList.add('err'); $('#state').textContent = 'Use a number like 2, 1.5 or 1/2.'; return; } t.classList.remove('err'); r.on_hand = v; if (v != null) t.value = v; totals(); saveLine(c, r, t); }
+  if (t.dataset.line) { const c = S.cur, r = c.rows.find(x => x.id == t.dataset.line), v = num(t.value); if (Number.isNaN(v)) { t.classList.add('err'); $('#state').textContent = 'Use a number like 2, 1.5 or 1/2.'; return; } t.classList.remove('err'); r[t.dataset.q || 'on_hand'] = v; if (v != null) t.value = v; totals(); saveLine(c, r, t); }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.line) { const l = $$('[data-line]').filter(x => x.offsetParent), n = l[l.indexOf(e.target) + 1]; n ? (n.focus(), n.select()) : e.target.blur(); } });
 document.addEventListener('submit', async e => {
   e.preventDefault(); const f = new FormData(e.target);
   if (e.target.id === 'login') { try { await api.signIn(f.get('email').trim(), f.get('password')); } catch (x) { return login(/invalid/i.test(x.message) ? "That email and password don't match." : x.message); } await boot(); totals(); }
-  if (e.target.id === 'newprice') {
-    const price = num(f.get('price')), tell = t => { $('#setmsg').innerHTML = `<div class="msg">${esc(t)}</div>`; }; if (price == null || Number.isNaN(price)) return tell('Enter a price like 24.99.');
-    try { const i = await api.saveMonthItem(null, { name: f.get('name').trim(), section: f.get('section'), code: f.get('code').trim() || null, unit: f.get('unit'), price }); go({ panel: null, flash: `${i.name} added for all stores.` }); } catch (x) { tell(/duplicate|unique/i.test(x.message) ? 'That item number is already on the list, or was removed from it.' : x.message); }
+  if (e.target.id === 'mitem') {
+    const id = +e.target.dataset.id || null, t = k => (f.get(k) || '').trim() || null, tell = m => { $('#mierr').innerHTML = `<div class="msg">${esc(m)}</div>`; };
+    const ch = { name: t('name'), section: f.get('section'), code: t('code'), unit: f.get('unit'), price: num(f.get('price')), case_lb: num(f.get('case_lb')), full_label: t('full_label'), loose_label: t('loose_label'), loose_per_case: num(f.get('loose_per_case')) };
+    if (!ch.name || !ch.full_label) return tell('Fill in the item name and the full unit.');
+    if (ch.price == null || Number.isNaN(ch.price)) return tell('Enter a price like 24.99.');
+    if (ch.unit === 'lb' && !(ch.case_lb > 0)) return tell('Enter how many pounds are in a full case, so full cases can be priced.'); if (ch.unit === 'case') ch.case_lb = null;
+    if (!ch.loose_label !== (ch.loose_per_case == null) || (ch.loose_label && !(ch.loose_per_case > 0))) return tell('For loose ones, fill in both the unit and how many are in a full one.');
+    if (ch.unit === 'lb' && ch.loose_label === 'pounds' && ch.loose_per_case !== ch.case_lb) return tell('Loose pounds should match the pounds in a full case.');
+    try { const i = await api.saveMonthItem(id, ch); go({ panel: null, flash: `${i.name} saved for all stores.` }); } catch (x) { tell(/duplicate|unique/i.test(x.message) ? 'That item number is already on the list, or was removed from it.' : x.message); }
   }
   if (e.target.id === 'own') {
     const n = f.get('name').trim(), ex = S.items.find(i => key(i.name) === key(n));

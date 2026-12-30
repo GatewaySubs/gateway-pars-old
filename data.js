@@ -27,7 +27,7 @@ function liveData() {
     async priceLog() { return ok(await sb.from('ps_price_log').select('*, who:people(name), item:ps_month_items(name)').order('changed_at', { ascending: false }).limit(40)); },
     async count(store, kind, on) { return ok(await sb.from('ps_counts').select(`*, lines:${kind === 'daily' ? 'ps_count_lines(*)' : 'ps_month_lines(*, item:ps_month_items(*))'}`).eq('store', store).eq('kind', kind).eq('count_on', on).maybeSingle()); },
     async startCount(store, kind, on) { ok(await sb.from('ps_counts').upsert({ store, kind, count_on: on }, { onConflict: 'store,kind,count_on', ignoreDuplicates: true })); return this.count(store, kind, on); },
-    async saveLines(kind, id, rows) { const [t, f] = kind === 'daily' ? ['ps_count_lines', 'store_item_id'] : ['ps_month_lines', 'item_id']; ok(await sb.from(t).upsert(rows.map(r => ({ count_id: id, [f]: r.id, on_hand: r.on_hand })), { onConflict: 'count_id,' + f })); },
+    async saveLines(kind, id, rows) { const [t, f] = kind === 'daily' ? ['ps_count_lines', 'store_item_id'] : ['ps_month_lines', 'item_id']; ok(await sb.from(t).upsert(rows.map(r => ({ count_id: id, [f]: r.id, ...(kind === 'daily' ? { on_hand: r.on_hand } : { cases: r.cases, loose: r.loose }) })), { onConflict: 'count_id,' + f })); },
     async saveCount(id, ch) { ok(await sb.from('ps_counts').update(ch).eq('id', id)); },
     async history(store) { return ok(await sb.from('ps_counts').select('*, lines:ps_month_lines(value)').eq('store', store).order('count_on', { ascending: false }).limit(60)); },
     async parLog(store) { return ok(await sb.from('ps_par_log').select('*, who:people(name), si:ps_store_items(kind,item:ps_items(name))').eq('store', store).order('changed_at', { ascending: false }).limit(40)); },
@@ -39,7 +39,7 @@ function liveData() {
 }
 
 function demoData() {
-  const KEY = 'gw-pars-demo-3';
+  const KEY = 'gw-pars-demo-4';
   const seed = () => {
     const names = { Sauces: 'Ranch,Spicy Mustard,Yellow Mustard,Honey Mustard,Mayo,Hot Honey,Chipotle Mayo,Spicy Ranch,Sweet Tang,G\'s Sweet Sauce,H\'s Buffalo Sauce,Horseradish Aioli,Balsamic Vinaigrette,Sub Sauce,Oil,Vinegar,Caesar', Veggies: 'Lettuce,Lettuce Wraps,Tomato,Onion,Pickles,Banana Peppers,Hot Peppers,Sweet Peppers,Black Olives,Cucumbers,Spinach', Meats: 'Roast Beef,Turkey,Cap,Salami,Pepperoni,Ham,Buffalo Chicken,Bacon,Grilled Chicken,Tuna,Buffalo Chicken Salad', Cheese: 'Provolone,Swiss', Breakfast: 'Avocado,Cream Cheese,Croissants,Eggs,Sausage,Plain Bagels,Everything Bagels' };
     let id = 0; const items = [];
@@ -47,13 +47,13 @@ function demoData() {
     const si = [], add = (n, kind, unit, pars, price) => { const it = items.find(i => i.name === n); si.push({ id: si.length + 1, store: 'Kenwood', item_id: it.id, kind, unit, pars, price: price ?? null, sort: it.sort, active: true }); };
     const w = (a, b) => [a, a, a, a, b, b, b];
     [['Ranch', 'bottle', w(1, 1)], ['Mayo', 'jug', w(5, 6)], ['Hot Honey', 'bottle', w(4, 4)], ['Lettuce', 'pan', w(6, 8)], ['Tomato', 'pan', w(2, 3)], ['Turkey', 'whole', w(3, 4)], ['Ham', 'whole', w(3, 4)], ['Provolone', 'sleeve', w(33, 33)]].forEach(([n, u, p]) => add(n, 'daily', u, p));
-    const month = [['Meat & cheese', 'Turkey', 'lb', 5, '2 x 8#'], ['Meat & cheese', 'Provolone', 'lb', 4, '8 x 1.5#'], ['Sauces & pantry', 'Mayo', 'case', 60, '4 x 1GAL', 'Old Brand #2001'], ['Drinks', 'Bottled Water', 'case', 8, '24 x 20OZ']].map(([section, name, unit, price, pack, also], k) => ({ id: k + 1, section, name, unit, price, pack, also, price_on: '2026-10-29', brand: 'Sample', code: String(1001 + k), sort: k * 10, active: true }));
+    const month = [['Meat & cheese', 'Turkey', 'lb', 5, 'Full cases', 'pounds', 16, 16], ['Meat & cheese', 'Provolone', 'lb', 4, 'Full cases', '1.5 lb packs', 8, 12], ['Sauces & pantry', 'Mayo, gallons', 'case', 60, 'Full cases', '1-gallon jugs', 4, null, 'Old Brand #2001'], ['Drinks', 'Bottled water', 'case', 12, 'Full cases', '20 oz bottles', 24], ['Drinks', 'Cola syrup box', 'case', 100, '5-gallon syrup boxes']].map(([section, name, unit, price, full_label, loose_label = null, loose_per_case = null, case_lb = null, also], k) => ({ id: k + 1, section, name, unit, price, full_label, loose_label, loose_per_case, case_lb, also, price_on: '2026-10-29', brand: 'Sample', code: String(1001 + k), sort: k * 10, active: true }));
     return { items, si, month, plog: [], counts: [], lines: [], log: [] };
   };
   let db; try { db = JSON.parse(localStorage.getItem(KEY)) || seed(); } catch { db = seed(); }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch {} };
   const nid = a => a.reduce((m, x) => Math.max(m, x.id), 0) + 1, copy = x => JSON.parse(JSON.stringify(x));
-  const withLines = c => c && copy({ ...c, lines: db.lines.filter(l => l.count_id === c.id).map(l => ({ ...l, item: db.month.find(i => i.id === l.item_id), value: l.on_hand != null && l.price != null ? l.on_hand * l.price : null })) });
+  const withLines = c => c && copy({ ...c, lines: db.lines.filter(l => l.count_id === c.id).map(l => ({ ...l, item: db.month.find(i => i.id === l.item_id), value: Math.round(((l.cases || 0) * (l.case_price || 0) + (l.loose || 0) * (l.loose_price || 0)) * 100) / 100 })) });
   return {
     async user() { return { name: 'Sample', admin: true, stores: STORES, device: false }; },
     async signOut() {}, reset() { db = seed(); save(); },
@@ -82,8 +82,9 @@ function demoData() {
       const c = db.counts.find(x => x.id === id), f = kind === 'daily' ? 'store_item_id' : 'item_id'; if (c.status === 'submitted') throw new Error('This count was already submitted.');
       for (const r of rows) {
         const i = (kind === 'daily' ? db.si : db.month).find(x => x.id === r.id), old = db.lines.find(x => x.count_id === id && x[f] === r.id), par = kind === 'daily' && i.pars ? i.pars[isoDow(c.count_on)] : null;
-        const from = kind !== 'daily' && old?.on_hand != null ? old : i;
-        db.lines = db.lines.filter(x => x !== old); db.lines.push({ count_id: id, [f]: r.id, on_hand: r.on_hand, par, unit: from.unit, price: from.price, to_prep: par != null && r.on_hand != null ? r3(Math.max(par - r.on_hand, 0)) : null });
+        db.lines = db.lines.filter(x => x !== old);
+        if (kind === 'daily') db.lines.push({ count_id: id, [f]: r.id, on_hand: r.on_hand, par, unit: i.unit, to_prep: par != null && r.on_hand != null ? r3(Math.max(par - r.on_hand, 0)) : null });
+        else { const o = old && (old.cases != null || old.loose != null) ? old : { ...i, case_price: casePrice(i), loose_price: loosePrice(i) }; db.lines.push({ count_id: id, [f]: r.id, cases: r.cases, loose: r.loose, case_price: o.case_price, loose_price: o.loose_price, full_label: o.full_label, loose_label: o.loose_label, loose_per_case: o.loose_per_case }); }
       } save();
     },
     async saveCount(id, ch) { const c = db.counts.find(x => x.id === id); Object.assign(c, ch); c.submitted_at = c.status === 'submitted' ? c.submitted_at || new Date().toISOString() : null; save(); },
