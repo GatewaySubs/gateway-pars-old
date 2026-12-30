@@ -21,21 +21,25 @@ function liveData() {
     async storeItems(store) { return ok(await sb.from('ps_store_items').select('*, item:ps_items(name,section,sort)').eq('store', store).order('sort').order('id')); },
     async addItem(store, name, section) { return ok(await sb.from('ps_items').insert({ store, name, section, sort: 900 }).select().single()); },
     async saveStoreItems(rows) { return ok(await sb.from('ps_store_items').upsert(rows, { onConflict: 'store,kind,item_id' }).select()); },
-    async count(store, kind, on) { return ok(await sb.from('ps_counts').select('*, lines:ps_count_lines(*)').eq('store', store).eq('kind', kind).eq('count_on', on).maybeSingle()); },
+    // Month-end is one shared item and price list; only admins can change it.
+    async monthItems() { return ok(await sb.from('ps_month_items').select('*').eq('active', true).order('sort').order('id')); },
+    async saveMonthItem(id, ch) { const d = ok(await (id ? sb.from('ps_month_items').update(ch).eq('id', id) : sb.from('ps_month_items').insert(ch)).select()); if (!d.length) throw new Error('Only an admin can change the price list.'); return d[0]; },
+    async priceLog() { return ok(await sb.from('ps_price_log').select('*, who:people(name), item:ps_month_items(name)').order('changed_at', { ascending: false }).limit(40)); },
+    async count(store, kind, on) { return ok(await sb.from('ps_counts').select(`*, lines:${kind === 'daily' ? 'ps_count_lines(*)' : 'ps_month_lines(*, item:ps_month_items(*))'}`).eq('store', store).eq('kind', kind).eq('count_on', on).maybeSingle()); },
     async startCount(store, kind, on) { ok(await sb.from('ps_counts').upsert({ store, kind, count_on: on }, { onConflict: 'store,kind,count_on', ignoreDuplicates: true })); return this.count(store, kind, on); },
-    async saveLines(rows) { ok(await sb.from('ps_count_lines').upsert(rows, { onConflict: 'count_id,store_item_id' })); },
+    async saveLines(kind, id, rows) { const [t, f] = kind === 'daily' ? ['ps_count_lines', 'store_item_id'] : ['ps_month_lines', 'item_id']; ok(await sb.from(t).upsert(rows.map(r => ({ count_id: id, [f]: r.id, on_hand: r.on_hand })), { onConflict: 'count_id,' + f })); },
     async saveCount(id, ch) { ok(await sb.from('ps_counts').update(ch).eq('id', id)); },
-    async history(store) { return ok(await sb.from('ps_counts').select('*, lines:ps_count_lines(on_hand,price)').eq('store', store).order('count_on', { ascending: false }).limit(60)); },
+    async history(store) { return ok(await sb.from('ps_counts').select('*, lines:ps_month_lines(value)').eq('store', store).order('count_on', { ascending: false }).limit(60)); },
     async parLog(store) { return ok(await sb.from('ps_par_log').select('*, who:people(name), si:ps_store_items(kind,item:ps_items(name))').eq('store', store).order('changed_at', { ascending: false }).limit(40)); },
     async overview(today, monthEnd) {
-      const [si, c] = await Promise.all([sb.from('ps_store_items').select('store,kind').eq('active', true), sb.from('ps_counts').select('store,kind,count_on,status,counted_by').in('count_on', [today, monthEnd])]);
+      const [si, c] = await Promise.all([sb.from('ps_store_items').select('store').eq('kind', 'daily').eq('active', true), sb.from('ps_counts').select('store,kind,count_on,status,counted_by,lines:ps_month_lines(value)').in('count_on', [today, monthEnd])]);
       return { items: ok(si), counts: ok(c) };
     }
   };
 }
 
 function demoData() {
-  const KEY = 'gw-pars-demo-1';
+  const KEY = 'gw-pars-demo-3';
   const seed = () => {
     const names = { Sauces: 'Ranch,Spicy Mustard,Yellow Mustard,Honey Mustard,Mayo,Hot Honey,Chipotle Mayo,Spicy Ranch,Sweet Tang,G\'s Sweet Sauce,H\'s Buffalo Sauce,Horseradish Aioli,Balsamic Vinaigrette,Sub Sauce,Oil,Vinegar,Caesar', Veggies: 'Lettuce,Lettuce Wraps,Tomato,Onion,Pickles,Banana Peppers,Hot Peppers,Sweet Peppers,Black Olives,Cucumbers,Spinach', Meats: 'Roast Beef,Turkey,Cap,Salami,Pepperoni,Ham,Buffalo Chicken,Bacon,Grilled Chicken,Tuna,Buffalo Chicken Salad', Cheese: 'Provolone,Swiss', Breakfast: 'Avocado,Cream Cheese,Croissants,Eggs,Sausage,Plain Bagels,Everything Bagels' };
     let id = 0; const items = [];
@@ -43,13 +47,13 @@ function demoData() {
     const si = [], add = (n, kind, unit, pars, price) => { const it = items.find(i => i.name === n); si.push({ id: si.length + 1, store: 'Kenwood', item_id: it.id, kind, unit, pars, price: price ?? null, sort: it.sort, active: true }); };
     const w = (a, b) => [a, a, a, a, b, b, b];
     [['Ranch', 'bottle', w(1, 1)], ['Mayo', 'jug', w(5, 6)], ['Hot Honey', 'bottle', w(4, 4)], ['Lettuce', 'pan', w(6, 8)], ['Tomato', 'pan', w(2, 3)], ['Turkey', 'whole', w(3, 4)], ['Ham', 'whole', w(3, 4)], ['Provolone', 'sleeve', w(33, 33)]].forEach(([n, u, p]) => add(n, 'daily', u, p));
-    [['Mayo', 'jug', 10], ['Turkey', 'whole', 20], ['Provolone', 'sleeve', 5]].forEach(([n, u, p]) => add(n, 'month_end', u, null, p));
-    return { items, si, counts: [], lines: [], log: [] };
+    const month = [['Meat & cheese', 'Turkey', 'lb', 5, '2 x 8#'], ['Meat & cheese', 'Provolone', 'lb', 4, '8 x 1.5#'], ['Sauces & pantry', 'Mayo', 'case', 60, '4 x 1GAL', 'Old Brand #2001'], ['Drinks', 'Bottled Water', 'case', 8, '24 x 20OZ']].map(([section, name, unit, price, pack, also], k) => ({ id: k + 1, section, name, unit, price, pack, also, price_on: '2026-10-29', brand: 'Sample', code: String(1001 + k), sort: k * 10, active: true }));
+    return { items, si, month, plog: [], counts: [], lines: [], log: [] };
   };
   let db; try { db = JSON.parse(localStorage.getItem(KEY)) || seed(); } catch { db = seed(); }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch {} };
   const nid = a => a.reduce((m, x) => Math.max(m, x.id), 0) + 1, copy = x => JSON.parse(JSON.stringify(x));
-  const withLines = c => c && copy({ ...c, lines: db.lines.filter(l => l.count_id === c.id) });
+  const withLines = c => c && copy({ ...c, lines: db.lines.filter(l => l.count_id === c.id).map(l => ({ ...l, item: db.month.find(i => i.id === l.item_id), value: l.on_hand != null && l.price != null ? l.on_hand * l.price : null })) });
   return {
     async user() { return { name: 'Sample', admin: true, stores: STORES, device: false }; },
     async signOut() {}, reset() { db = seed(); save(); },
@@ -66,18 +70,26 @@ function demoData() {
     },
     async count(store, kind, on) { return withLines(db.counts.find(c => c.store === store && c.kind === kind && c.count_on === on)) || null; },
     async startCount(store, kind, on) { if (!db.counts.some(c => c.store === store && c.kind === kind && c.count_on === on)) { db.counts.push({ id: nid(db.counts), store, kind, count_on: on, status: 'open', counted_by: null }); save(); } return this.count(store, kind, on); },
-    async saveLines(rows) {
+    async monthItems() { return copy(db.month.filter(i => i.active).sort((a, b) => a.sort - b.sort || a.id - b.id)); },
+    async saveMonthItem(id, ch) {
+      let x = db.month.find(i => i.id === id); if (!x) db.month.push(x = { id: nid(db.month), sort: 9000, active: true });
+      else if (['price', 'unit'].some(k => k in ch && ch[k] !== x[k])) db.plog.unshift({ item: { name: x.name }, old_price: x.price, new_price: ch.price ?? x.price, old_unit: x.unit, new_unit: ch.unit ?? x.unit, changed_at: new Date().toISOString(), who: { name: 'Sample' } });
+      if (!id || ('price' in ch && ch.price !== x.price) || ('unit' in ch && ch.unit !== x.unit)) x.price_on = today();
+      Object.assign(x, ch); save(); return copy(x);
+    },
+    async priceLog() { return copy(db.plog.slice(0, 40)); },
+    async saveLines(kind, id, rows) {
+      const c = db.counts.find(x => x.id === id), f = kind === 'daily' ? 'store_item_id' : 'item_id'; if (c.status === 'submitted') throw new Error('This count was already submitted.');
       for (const r of rows) {
-        const c = db.counts.find(x => x.id === r.count_id), i = db.si.find(x => x.id === r.store_item_id);
-        if (c.status === 'submitted') throw new Error('This count was already submitted.');
-        const par = c.kind === 'daily' && i.pars ? i.pars[isoDow(c.count_on)] : null, l = { ...r, par, unit: i.unit, price: i.price, to_prep: par != null && r.on_hand != null ? r3(Math.max(par - r.on_hand, 0)) : null };
-        db.lines = db.lines.filter(x => !(x.count_id === r.count_id && x.store_item_id === r.store_item_id)); db.lines.push(l);
+        const i = (kind === 'daily' ? db.si : db.month).find(x => x.id === r.id), old = db.lines.find(x => x.count_id === id && x[f] === r.id), par = kind === 'daily' && i.pars ? i.pars[isoDow(c.count_on)] : null;
+        const from = kind !== 'daily' && old?.on_hand != null ? old : i;
+        db.lines = db.lines.filter(x => x !== old); db.lines.push({ count_id: id, [f]: r.id, on_hand: r.on_hand, par, unit: from.unit, price: from.price, to_prep: par != null && r.on_hand != null ? r3(Math.max(par - r.on_hand, 0)) : null });
       } save();
     },
     async saveCount(id, ch) { const c = db.counts.find(x => x.id === id); Object.assign(c, ch); c.submitted_at = c.status === 'submitted' ? c.submitted_at || new Date().toISOString() : null; save(); },
     async history(store) { return db.counts.filter(c => c.store === store).sort((a, b) => b.count_on.localeCompare(a.count_on)).map(withLines); },
     async parLog(store) { return copy(db.log.filter(l => l.store === store).slice(0, 40)); },
-    async overview() { return { items: copy(db.si.filter(i => i.active)), counts: copy(db.counts) }; }
+    async overview() { return { items: copy(db.si.filter(i => i.active && i.kind === 'daily')), counts: db.counts.map(withLines) }; }
   };
 }
 const api = DEMO ? demoData() : liveData();
